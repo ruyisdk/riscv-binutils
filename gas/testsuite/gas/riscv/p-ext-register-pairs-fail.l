@@ -5,3 +5,7 @@
 .*: Error: illegal operands `padd.db x31,x30,x30'
 .*: Error: illegal operands `padd.db x30,x31,x30'
 .*: Error: illegal operands `padd.db x30,x30,x31'
+.*: Error: illegal operands `addd x0,x1,x0'
+.*: Error: illegal operands `subd x0,x1,x0'
+.*: Error: illegal operands `psll.dbs x1,x0,x31'
+.*: Error: illegal operands `psra.dhs x0,x1,x31'
