@@ -244,7 +244,7 @@ amept_parse (char **p, insn_t *word)
     }
   else
     {
-      if (!dst.acc || a.acc || a.has_slot || !amept_comma (p)
+      if (!dst.acc || dst.has_slot || a.acc || a.has_slot || !amept_comma (p)
 	  || !amept_parse_operand (p, &b) || b.acc || b.has_slot
 	  || a.kc != b.kc)
 	return false;
@@ -337,7 +337,7 @@ amept_parse_ew (char **p, insn_t *word)
   bool floating;
   if (!amept_parse_operand_kind (p, &dst, !acc) || !amept_comma (p)
       || !amept_parse_operand_kind (p, &a, !acc)
-      || (acc && (!dst.acc || !a.acc)))
+      || (acc && (!dst.acc || dst.has_slot || !a.acc || a.has_slot)))
     return false;
   floating = a.type >= 16;
   rm = floating && amept_ew_rounds (op) ? 7 : 0;
@@ -352,7 +352,7 @@ amept_parse_ew (char **p, insn_t *word)
       char *end = *p;
       if (amept_parse_operand_kind (&end, &b, !acc))
 	{
-	  if (acc && b.kc != 0)
+	  if (acc && (b.kc != 0 || (b.acc && b.has_slot)))
 	    return false;
 	  *p = end;
 	  reg = b.reg;

@@ -11,3 +11,12 @@
 .*:10: Error: illegal operands .*
 .*:11: Error: illegal operands .*
 .*:12: Error: illegal operands .*
+.*:13: Error: illegal operands .*
+.*:14: Error: illegal operands .*
+.*:15: Error: illegal operands .*
+.*:16: Error: illegal operands .*
+.*:17: Error: illegal operands .*
+.*:18: Error: illegal operands .*
+.*:19: Error: illegal operands .*
+.*:20: Error: illegal operands .*
+.*:21: Error: .*

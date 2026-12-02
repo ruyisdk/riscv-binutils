@@ -10,3 +10,12 @@
 	mmul2exp.col acc0.fp32,acc1.fp32,m0x2.uint32
 	mmul acc6.fp64,acc4.fp64,acc2.fp64
 	mmul2exp.col acc6.int2,acc7.int2,m31[7].int2,rdn,sat,mod
+	madd.col acc6.fp32,acc7.fp32,m31[1].e4m3
+	madd.row acc1.fp32,acc2.fp32,m3.bf16
+	mcmpeq m0.uint8,m1.e8m0,m2.e8m0
+	mcmplt m0.uint32,m1.tf32,m2.tf32
+	mmacc acc0[1].int32,m0.int8,m1.int8
+	madd acc0[1].int32,acc1.int32,acc2.int32
+	madd acc0.int32,acc1[1].int32,acc2.int32
+	madd acc0.int32,acc1.int32,acc2[1].int32
+	mcvt m4x4.int64,m8x4.int64
