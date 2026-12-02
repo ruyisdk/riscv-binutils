@@ -22,6 +22,8 @@
 
 #include "sysdep.h"
 #include "opcode/riscv.h"
+#include "opcode/riscv-amept.h"
+#include "opcode/riscv-zl.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -195,6 +197,51 @@ static int
 match_opcode (const struct riscv_opcode *op, insn_t insn)
 {
   return ((insn ^ op->match) & op->mask) == 0;
+}
+
+static int
+match_amept (const struct riscv_opcode *op, insn_t insn)
+{
+  return match_opcode (op, insn)
+    && (riscv_insn_length (insn) == 4 ? amept_expand_short (insn) != 0
+				     : amept_valid (insn));
+}
+
+static int
+match_amept_red (const struct riscv_opcode *op, insn_t insn)
+{
+  return match_opcode (op, insn) && amept_valid_red (insn);
+}
+
+static int
+match_amept_aux32 (const struct riscv_opcode *op, insn_t insn)
+{
+  return match_opcode (op, insn) && amept_valid_aux32 (insn, op->xlen_requirement);
+}
+
+static int
+match_amept_copy (const struct riscv_opcode *op, insn_t insn)
+{
+  return match_opcode (op, insn) && amept_valid_copy (insn);
+}
+
+static int
+match_amept_ew (const struct riscv_opcode *op, insn_t insn)
+{
+  return match_opcode (op, insn)
+	 && (amept_field (insn, 58, 7) < 6
+	     || amept_field (op->match, 58, 7) == amept_field (insn, 58, 7))
+	 && (amept_field (insn, 25, 1)
+	     ? amept_valid_acc_ew (insn, op->xlen_requirement)
+	     : amept_valid_ew (insn, op->xlen_requirement));
+}
+
+static int
+match_amept32 (const struct riscv_opcode *op, insn_t insn)
+{
+  return match_opcode (op, insn)
+	 && (riscv_insn_length (insn) == 8 ? amept_valid_partial (insn)
+					 : amept_valid32 (insn));
 }
 
 static int
@@ -479,6 +526,372 @@ const struct riscv_opcode riscv_opcodes[] =
 {"c.ntl.s1",    0, INSN_CLASS_ZIHINTNTL_AND_ZCA, "", MATCH_C_NTL_S1, MASK_C_NTL_S1, match_opcode, 0 },
 {"c.ntl.all",   0, INSN_CLASS_ZIHINTNTL_AND_ZCA, "", MATCH_C_NTL_ALL, MASK_C_NTL_ALL, match_opcode, 0 },
 {"pause",       0, INSN_CLASS_ZIHINTPAUSE, "", MATCH_PAUSE, MASK_PAUSE, match_opcode, 0 },
+
+/* Zl draft 65c377a, experimental xzl0p1.  */
+{"l.jal64", 64, INSN_CLASS_XZL, "d,XlK", UINT64_C (0x30000007f),
+ UINT64_C (0x1f0000007f), match_opcode, INSN_JSR },
+{"l.bzb", 0, INSN_CLASS_XZL, "s,XlB", ZL48 (3, 1) | (UINT64_C (3) << 34),
+ UINT64_C (0xff01f0707f), match_opcode, INSN_ALIAS | INSN_CONDBRANCH },
+{"l.bnzb", 0, INSN_CLASS_XZL, "s,XlB", ZL48 (3, 1) | (UINT64_C (3) << 34) | 0x1000,
+ UINT64_C (0xff01f0707f), match_opcode, INSN_ALIAS | INSN_CONDBRANCH },
+{"l.li64", 64, INSN_CLASS_XZL, "d,XlV", ZL64 (0, 0),
+ UINT64_C (0x3f0000007f), match_opcode, 0 },
+{"l.aipc64", 64, INSN_CLASS_XZL, "d,XlV", ZL64 (0, 0) | (UINT64_C (1) << 37),
+ UINT64_C (0x3f0000007f), match_opcode, 0 },
+{"l.li", 0, INSN_CLASS_XZL, "d,XlU", UINT64_C (0x1f),
+ UINT64_C (0xf0000007f), match_opcode, 0 },
+{"l.li", 64, INSN_CLASS_XZL, "d,XlV", UINT64_C (0x30000001f),
+ UINT64_C (0x3f0000007f), match_opcode, 0 },
+{"l.lui", 64, INSN_CLASS_XZL, "d,XlU", UINT64_C (0x40000001f),
+ UINT64_C (0xf0000007f), match_opcode, 0 },
+{"l.aipc", 0, INSN_CLASS_XZL, "d,XlU", UINT64_C (0x80000001f),
+ UINT64_C (0xf0000007f), match_opcode, 0 },
+{"l.aipc", 64, INSN_CLASS_XZL, "d,XlV", UINT64_C (0x230000001f),
+ UINT64_C (0x3f0000007f), match_opcode, 0 },
+{"l.auipc", 64, INSN_CLASS_XZL, "d,XlU", UINT64_C (0xc0000001f),
+ UINT64_C (0xf0000007f), match_opcode, 0 },
+{"l.addi", 0, INSN_CLASS_XZL, "d,s,XlI", UINT64_C (0x10000001f),
+ UINT64_C (0x30000707f), match_opcode, 0 },
+{"l.xori", 0, INSN_CLASS_XZL, "d,s,XlI", UINT64_C (0x10000401f),
+ UINT64_C (0x30000707f), match_opcode, 0 },
+{"l.ori", 0, INSN_CLASS_XZL, "d,s,XlI", UINT64_C (0x10000601f),
+ UINT64_C (0x30000707f), match_opcode, 0 },
+{"l.andi", 0, INSN_CLASS_XZL, "d,s,XlI", UINT64_C (0x10000701f),
+ UINT64_C (0x30000707f), match_opcode, 0 },
+{"l.lb", 0, INSN_CLASS_XZL, "d,XlI(s)", UINT64_C (0x3f),
+ UINT64_C (0x30000707f), match_opcode, INSN_DREF | INSN_1_BYTE },
+{"l.lb", 0, INSN_CLASS_XZL, "d,XlP", UINT64_C (0x20000003f),
+ UINT64_C (0x30000f07f), match_opcode, INSN_DREF | INSN_1_BYTE },
+{"l.lh", 0, INSN_CLASS_XZL, "d,XlI(s)", UINT64_C (0x103f),
+ UINT64_C (0x30000707f), match_opcode, INSN_DREF | INSN_2_BYTE },
+{"l.lh", 0, INSN_CLASS_XZL, "d,XlP", UINT64_C (0x20000103f),
+ UINT64_C (0x30000f07f), match_opcode, INSN_DREF | INSN_2_BYTE },
+{"l.lw", 0, INSN_CLASS_XZL, "d,XlI(s)", UINT64_C (0x203f),
+ UINT64_C (0x30000707f), match_opcode, INSN_DREF | INSN_4_BYTE },
+{"l.lw", 0, INSN_CLASS_XZL, "d,XlP", UINT64_C (0x20000203f),
+ UINT64_C (0x30000f07f), match_opcode, INSN_DREF | INSN_4_BYTE },
+{"l.ld", 64, INSN_CLASS_XZL, "d,XlI(s)", UINT64_C (0x303f),
+ UINT64_C (0x30000707f), match_opcode, INSN_DREF | INSN_8_BYTE },
+{"l.ld", 64, INSN_CLASS_XZL, "d,XlP", UINT64_C (0x20000303f),
+ UINT64_C (0x30000f07f), match_opcode, INSN_DREF | INSN_8_BYTE },
+{"l.lbu", 0, INSN_CLASS_XZL, "d,XlI(s)", UINT64_C (0x403f),
+ UINT64_C (0x30000707f), match_opcode, INSN_DREF | INSN_1_BYTE },
+{"l.lbu", 0, INSN_CLASS_XZL, "d,XlP", UINT64_C (0x20000403f),
+ UINT64_C (0x30000f07f), match_opcode, INSN_DREF | INSN_1_BYTE },
+{"l.lhu", 0, INSN_CLASS_XZL, "d,XlI(s)", UINT64_C (0x503f),
+ UINT64_C (0x30000707f), match_opcode, INSN_DREF | INSN_2_BYTE },
+{"l.lhu", 0, INSN_CLASS_XZL, "d,XlP", UINT64_C (0x20000503f),
+ UINT64_C (0x30000f07f), match_opcode, INSN_DREF | INSN_2_BYTE },
+{"l.lwu", 64, INSN_CLASS_XZL, "d,XlI(s)", UINT64_C (0x603f),
+ UINT64_C (0x30000707f), match_opcode, INSN_DREF | INSN_4_BYTE },
+{"l.lwu", 64, INSN_CLASS_XZL, "d,XlP", UINT64_C (0x20000603f),
+ UINT64_C (0x30000f07f), match_opcode, INSN_DREF | INSN_4_BYTE },
+{"l.sb", 0, INSN_CLASS_XZL, "t,XlS(s)", UINT64_C (0x10000003f),
+ UINT64_C (0x30000707f), match_opcode, INSN_DREF | INSN_1_BYTE },
+{"l.sb", 0, INSN_CLASS_XZL, "d,XlP", UINT64_C (0x20000803f),
+ UINT64_C (0x30000f07f), match_opcode, INSN_DREF | INSN_1_BYTE },
+{"l.sh", 0, INSN_CLASS_XZL, "t,XlS(s)", UINT64_C (0x10000103f),
+ UINT64_C (0x30000707f), match_opcode, INSN_DREF | INSN_2_BYTE },
+{"l.sh", 0, INSN_CLASS_XZL, "d,XlP", UINT64_C (0x20000903f),
+ UINT64_C (0x30000f07f), match_opcode, INSN_DREF | INSN_2_BYTE },
+{"l.sw", 0, INSN_CLASS_XZL, "t,XlS(s)", UINT64_C (0x10000203f),
+ UINT64_C (0x30000707f), match_opcode, INSN_DREF | INSN_4_BYTE },
+{"l.sw", 0, INSN_CLASS_XZL, "d,XlP", UINT64_C (0x20000a03f),
+ UINT64_C (0x30000f07f), match_opcode, INSN_DREF | INSN_4_BYTE },
+{"l.sd", 64, INSN_CLASS_XZL, "t,XlS(s)", UINT64_C (0x10000303f),
+ UINT64_C (0x30000707f), match_opcode, INSN_DREF | INSN_8_BYTE },
+{"l.sd", 64, INSN_CLASS_XZL, "d,XlP", UINT64_C (0x20000b03f),
+ UINT64_C (0x30000f07f), match_opcode, INSN_DREF | INSN_8_BYTE },
+{"l.jal", 0, INSN_CLASS_XZL, "d,XlJ", UINT64_C (0x7f),
+ UINT64_C (0xe0030000007f), match_opcode, INSN_JSR },
+{"l.jal", 64, INSN_CLASS_XZL, "d,XlK", UINT64_C (0x30000007f),
+ UINT64_C (0x1f0000007f), match_opcode, INSN_JSR },
+{"l.jalr", 0, INSN_CLASS_XZL, "d,XlR(s)", UINT64_C (0x20000000007f),
+ UINT64_C (0xe0030000707f), match_opcode, INSN_JSR },
+{"l.jalt", 0, INSN_CLASS_XZL, "d,s,XlT", UINT64_C (0x40000000007f),
+ UINT64_C (0xe0030000007f), match_opcode, INSN_JSR },
+{"l.beq", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x10000007f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.beqw", 64, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x50000007f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bcall.eq", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x110000007f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bne", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x10000107f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bnew", 64, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x50000107f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bcall.ne", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x110000107f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.blt", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x10000407f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bltw", 64, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x50000407f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bcall.lt", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x110000407f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bge", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x10000507f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bgew", 64, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x50000507f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bcall.ge", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x110000507f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bltu", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x10000607f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bltuw", 64, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x50000607f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bcall.ltu", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x110000607f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bgeu", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x10000707f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bgeuw", 64, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x50000707f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bcall.geu", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x110000707f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.btnone", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x90000007f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.btany", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x90000107f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.btall", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x90000207f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.btnall", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x90000307f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bbcr", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x90000407f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bbsr", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0x90000507f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.beqb", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0xd0000007f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bneb", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0xd0000107f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.beqh", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0xd0000207f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bneh", 0, INSN_CLASS_XZL, "s,t,XlB", UINT64_C (0xd0000307f),
+ UINT64_C (0xff0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bbc", 0, INSN_CLASS_XZL, "s,Xlb,XlB", UINT64_C (0x190000007f),
+ UINT64_C (0xfb0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bbs", 0, INSN_CLASS_XZL, "s,Xlb,XlB", UINT64_C (0x190000107f),
+ UINT64_C (0xfb0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.addbo", 0, INSN_CLASS_XZL, "Xld,s,t,XlB", UINT64_C (0x810000007f),
+ UINT64_C (0x830000707f), match_opcode, INSN_CONDBRANCH },
+{"l.subbo", 0, INSN_CLASS_XZL, "Xld,s,t,XlB", UINT64_C (0x810000107f),
+ UINT64_C (0x830000707f), match_opcode, INSN_CONDBRANCH },
+{"l.addbou", 0, INSN_CLASS_XZL, "Xld,s,t,XlB", UINT64_C (0x810000207f),
+ UINT64_C (0x830000707f), match_opcode, INSN_CONDBRANCH },
+{"l.subbou", 0, INSN_CLASS_XZL, "Xld,s,t,XlB", UINT64_C (0x810000307f),
+ UINT64_C (0x830000707f), match_opcode, INSN_CONDBRANCH },
+{"l.addwbo", 64, INSN_CLASS_XZL, "Xld,s,t,XlB", UINT64_C (0x810000407f),
+ UINT64_C (0x830000707f), match_opcode, INSN_CONDBRANCH },
+{"l.subwbo", 64, INSN_CLASS_XZL, "Xld,s,t,XlB", UINT64_C (0x810000507f),
+ UINT64_C (0x830000707f), match_opcode, INSN_CONDBRANCH },
+{"l.mulbo", 0, INSN_CLASS_XZL, "Xld,s,t,XlB", UINT64_C (0x810000607f),
+ UINT64_C (0x830000707f), match_opcode, INSN_CONDBRANCH },
+{"l.beqi", 0, INSN_CLASS_XZL, "s,Xli,XlC", UINT64_C (0x20000007f),
+ UINT64_C (0x30000707f), match_opcode, INSN_CONDBRANCH },
+{"l.beqi", 0, INSN_CLASS_XZL, "s,Xlj,XlD", UINT64_C (0x70000007f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bnei", 0, INSN_CLASS_XZL, "s,Xli,XlC", UINT64_C (0x20000107f),
+ UINT64_C (0x30000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bnei", 0, INSN_CLASS_XZL, "s,Xlj,XlD", UINT64_C (0x70000107f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.btnonei", 0, INSN_CLASS_XZL, "s,Xli,XlC", UINT64_C (0x20000207f),
+ UINT64_C (0x30000707f), match_opcode, INSN_CONDBRANCH },
+{"l.btnonei", 0, INSN_CLASS_XZL, "s,Xlj,XlD", UINT64_C (0x70000207f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.btanyi", 0, INSN_CLASS_XZL, "s,Xli,XlC", UINT64_C (0x20000307f),
+ UINT64_C (0x30000707f), match_opcode, INSN_CONDBRANCH },
+{"l.btanyi", 0, INSN_CLASS_XZL, "s,Xlj,XlD", UINT64_C (0x70000307f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.blti", 0, INSN_CLASS_XZL, "s,Xli,XlC", UINT64_C (0x20000407f),
+ UINT64_C (0x30000707f), match_opcode, INSN_CONDBRANCH },
+{"l.blti", 0, INSN_CLASS_XZL, "s,Xlj,XlD", UINT64_C (0x70000407f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bgei", 0, INSN_CLASS_XZL, "s,Xli,XlC", UINT64_C (0x20000507f),
+ UINT64_C (0x30000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bgei", 0, INSN_CLASS_XZL, "s,Xlj,XlD", UINT64_C (0x70000507f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bltui", 0, INSN_CLASS_XZL, "s,Xli,XlC", UINT64_C (0x20000607f),
+ UINT64_C (0x30000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bltui", 0, INSN_CLASS_XZL, "s,Xlj,XlD", UINT64_C (0x70000607f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bgeui", 0, INSN_CLASS_XZL, "s,Xli,XlC", UINT64_C (0x20000707f),
+ UINT64_C (0x30000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bgeui", 0, INSN_CLASS_XZL, "s,Xlj,XlD", UINT64_C (0x70000707f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bfeqi", 0, INSN_CLASS_XZL, "s,Xlp,Xln,Xlk,XlD", UINT64_C (0xb0000007f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.bfnei", 0, INSN_CLASS_XZL, "s,Xlp,Xln,Xlk,XlD", UINT64_C (0xb0000107f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.brng", 0, INSN_CLASS_XZL, "s,Xll,Xlh,XlD", UINT64_C (0xb0000407f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.brng.inv", 0, INSN_CLASS_XZL, "s,Xll,Xlh,XlD", UINT64_C (0xb0000507f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.brngu", 0, INSN_CLASS_XZL, "s,Xll,Xlh,XlD", UINT64_C (0xb0000607f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.brngu.inv", 0, INSN_CLASS_XZL, "s,Xll,Xlh,XlD", UINT64_C (0xb0000707f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+{"l.btbl", 0, INSN_CLASS_XZL, "s,Xlk,Xlq,XlD,Xlz", UINT64_C (0xb0000207f),
+ UINT64_C (0x1f0000707f), match_opcode, INSN_CONDBRANCH },
+
+/* Explicitly typed AME local experiment.  */
+{"mmacc", 0, INSN_CLASS_XAMEPT, "Xa", UINT64_C (0x80004077),
+ UINT64_C (0xe000707f), match_amept, 0 },
+{"mmacc",  0, INSN_CLASS_XAMEPT, "Xa", AMEPT_MM_MATCH,
+ AMEPT_MM_MASK | UINT64_C (0x02000000), match_amept, 0 },
+{"mmaccn", 0, INSN_CLASS_XAMEPT, "Xa", UINT64_C (0xa0004077),
+ UINT64_C (0xe000707f), match_amept, 0 },
+{"mmaccn", 0, INSN_CLASS_XAMEPT, "Xa", AMEPT_MM_MATCH | UINT64_C (0x02000000),
+ AMEPT_MM_MASK | UINT64_C (0x02000000), match_amept, 0 },
+{"mmaccs", 0, INSN_CLASS_XAMEPT, "Xa", AMEPT_SCALED_MATCH,
+ AMEPT_SCALED_MASK | UINT64_C (0x02000000), match_amept, 0 },
+{"mmaccs.b16", 0, INSN_CLASS_XAMEPT, "Xa", AMEPT_SCALED_MATCH | UINT64_C (0x02000000),
+ AMEPT_SCALED_MASK | UINT64_C (0x02000000), match_amept, 0 },
+{"mcvt",   0, INSN_CLASS_XAMEPT, "Xa", AMEPT_CVT_MATCH,
+ AMEPT_CVT_MASK, match_amept, 0 },
+{"mmv",    0, INSN_CLASS_XAMEPT, "Xv", AMEPT_CVT_MATCH,
+ AMEPT_CVT_MASK, match_amept_copy, INSN_ALIAS },
+#define AMEPT_REDUCE(NAME, CODE) \
+{NAME, 0, INSN_CLASS_XAMEPT, "Xr", AMEPT_RED_MATCH | ((insn_t) CODE << 25), \
+ AMEPT_RED_MASK, match_amept_red, 0 },
+AMEPT_REDUCE ("mredmax.row", 0)
+AMEPT_REDUCE ("mredmax.col", 1)
+AMEPT_REDUCE ("mredmin.row", 2)
+AMEPT_REDUCE ("mredmin.col", 3)
+#undef AMEPT_REDUCE
+#define AMEPT_AUX_PAIR(NAME, MATCH, VARIABLE) \
+{NAME, 32, INSN_CLASS_XAMEPT, "Xu", MATCH, AMEPT_MASK32 (VARIABLE), match_amept_aux32, 0 }, \
+{NAME, 64, INSN_CLASS_XAMEPT, "Xu", MATCH, AMEPT_MASK32 (VARIABLE), match_amept_aux32, 0 },
+#define AMEPT_AUX_SIZE(SIZE, CODE) \
+AMEPT_AUX_PAIR ("mmv.x.m." SIZE, AMEPT_SCALAR_MATCH + ((insn_t) CODE << 25), \
+		AMEPT_SCALAR_VARIABLE) \
+AMEPT_AUX_PAIR ("mmv.m.x." SIZE, AMEPT_SCALAR_MATCH + ((insn_t) CODE << 25) \
+		+ (UINT64_C (1) << 27), AMEPT_SCALAR_VARIABLE) \
+AMEPT_AUX_PAIR ("mfill." SIZE, AMEPT_FILL_MATCH | ((insn_t) CODE << 20), \
+		AMEPT_FILL_VARIABLE) \
+AMEPT_AUX_PAIR ("mid.row." SIZE, AMEPT_INDEX_MATCH | ((insn_t) CODE << 22), \
+		AMEPT_INDEX_VARIABLE) \
+AMEPT_AUX_PAIR ("mid.col." SIZE, AMEPT_INDEX_MATCH | ((insn_t) CODE << 22) \
+		| (UINT64_C (1) << 24), AMEPT_INDEX_VARIABLE)
+AMEPT_AUX_SIZE ("e8", 0)
+AMEPT_AUX_SIZE ("e16", 1)
+AMEPT_AUX_SIZE ("e32", 2)
+AMEPT_AUX_SIZE ("e64", 3)
+#undef AMEPT_AUX_SIZE
+#undef AMEPT_AUX_PAIR
+#define AMEPT_EW_PAIR(NAME, MATCH, MASK) \
+{NAME, 32, INSN_CLASS_XAMEPT, "Xe", MATCH, MASK, match_amept_ew, 0 }, \
+{NAME, 64, INSN_CLASS_XAMEPT, "Xe", MATCH, MASK, match_amept_ew, 0 },
+#define AMEPT_ACC_YES(NAME, CODE) \
+AMEPT_EW_PAIR (#NAME, AMEPT_ACC_EW_MATCH | ((insn_t) CODE << 26), \
+	      AMEPT_ACC_EW_MASK & ~((CODE) == AMEPT_EW_MUL2EXP ? UINT64_C (1) << 26 : 0))
+#define AMEPT_ACC_NO(NAME, CODE)
+#define AMEPT_EW_ENTRY(NAME, ID, CODE, ACC) \
+AMEPT_EW_PAIR (#NAME, AMEPT_EW_MATCH | ((insn_t) CODE << 26), \
+	      AMEPT_EW_MASK & ~((CODE) == AMEPT_EW_MUL2EXP ? UINT64_C (1) << 26 : 0)) \
+AMEPT_ACC_##ACC (NAME, CODE)
+AMEPT_ELEMENTWISE_OPERATIONS (AMEPT_EW_ENTRY)
+#undef AMEPT_EW_ENTRY
+#undef AMEPT_ACC_NO
+#undef AMEPT_ACC_YES
+#define AMEPT_ACC_BCAST(NAME, CODE) \
+AMEPT_EW_PAIR (#NAME ".row", AMEPT_ACC_EW_MATCH | ((insn_t) CODE << 26) \
+	      | (UINT64_C (6) << 58), (AMEPT_ACC_EW_MASK | AMEPT_ACC_BCAST_MASK) \
+	      & ~((CODE) == AMEPT_EW_MUL2EXP ? UINT64_C (1) << 26 : 0)) \
+AMEPT_EW_PAIR (#NAME ".col", AMEPT_ACC_EW_MATCH | ((insn_t) CODE << 26) \
+	      | (UINT64_C (7) << 58), (AMEPT_ACC_EW_MASK | AMEPT_ACC_BCAST_MASK) \
+	      & ~((CODE) == AMEPT_EW_MUL2EXP ? UINT64_C (1) << 26 : 0))
+AMEPT_ACC_BCAST (madd, AMEPT_EW_ADD)
+AMEPT_ACC_BCAST (mmul, AMEPT_EW_MUL)
+AMEPT_ACC_BCAST (msmul, AMEPT_EW_SMUL)
+AMEPT_ACC_BCAST (mmul2exp, AMEPT_EW_MUL2EXP)
+#undef AMEPT_ACC_BCAST
+#undef AMEPT_EW_PAIR
+#define AMEPT_MEMORY_LONG(NAME, SIZE, CODE, OP) \
+{NAME "." SIZE, 0, INSN_CLASS_XAMEPT, "Xb", AMEPT_PARTIAL_MATCH \
+ | ((insn_t) (CODE) << 41) | ((insn_t) (OP) << 25), \
+ AMEPT_PARTIAL_MASK, match_amept32, 0 },
+#define AMEPT_MEMORY_SHORT(NAME, SIZE, OP) \
+{NAME "." SIZE, 0, INSN_CLASS_XAMEPT, "Xb", AMEPT_MEM_MATCH \
+ | ((insn_t) (OP) << 25), AMEPT_MASK32 (AMEPT_MEM_VARIABLE), match_amept32, 0 },
+#define AMEPT_M_FULL(NAME, SIZE, CODE, SHAPE, OP) \
+AMEPT_MEMORY_SHORT (NAME, SIZE, (OP) * 8 + SHAPE) \
+AMEPT_MEMORY_LONG (NAME, SIZE, CODE, ((OP) >> 1) | (((OP) & 1) << 1))
+#define AMEPT_M_FULL3(NAME, SIZE, CODE, SHAPE, OP) \
+AMEPT_MEMORY_SHORT (NAME, SIZE, (OP) * 8 + SHAPE) \
+AMEPT_MEMORY_SHORT (NAME, SIZE, (OP) * 8 + SHAPE + 1) \
+AMEPT_MEMORY_SHORT (NAME, SIZE, (OP) * 8 + SHAPE + 2) \
+AMEPT_MEMORY_LONG (NAME, SIZE, CODE, ((OP) >> 1) | (((OP) & 1) << 1))
+#define AMEPT_M_FORMATS(NAME, OLDOP, OP) \
+AMEPT_M_FULL3 (NAME ".st", "e8", AMEPT_ES_E8, 0, OLDOP) \
+AMEPT_M_FULL3 (NAME ".tst", "e8", AMEPT_ES_E8, 0, (OLDOP) + 1) \
+AMEPT_M_FULL3 (NAME ".st", "e16", AMEPT_ES_E16, 3, OLDOP) \
+AMEPT_M_FULL3 (NAME ".tst", "e16", AMEPT_ES_E16, 3, (OLDOP) + 1) \
+AMEPT_M_FULL (NAME ".st", "e32", AMEPT_ES_E32, 6, OLDOP) \
+AMEPT_M_FULL (NAME ".tst", "e32", AMEPT_ES_E32, 6, (OLDOP) + 1) \
+AMEPT_M_FULL (NAME ".st", "e64", AMEPT_ES_E64, 7, OLDOP) \
+AMEPT_M_FULL (NAME ".tst", "e64", AMEPT_ES_E64, 7, (OLDOP) + 1)
+AMEPT_M_FORMATS ("mls", 0, 0)
+AMEPT_M_FORMATS ("mss", 2, 1)
+#define AMEPT_M_NARROW(NAME, SIZE, CODE, OP) \
+AMEPT_MEMORY_LONG (NAME ".st", SIZE, CODE, OP) \
+AMEPT_MEMORY_LONG (NAME ".tst", SIZE, CODE, (OP) | 2)
+AMEPT_M_NARROW ("mls", "e2", AMEPT_ES_E2, 0)
+AMEPT_M_NARROW ("mss", "e2", AMEPT_ES_E2, 1)
+AMEPT_M_NARROW ("mls", "e4", AMEPT_ES_E4, 0)
+AMEPT_M_NARROW ("mss", "e4", AMEPT_ES_E4, 1)
+AMEPT_MEMORY_LONG ("mls.st", "p6", AMEPT_ES_P6, 0)
+AMEPT_MEMORY_LONG ("mss.st", "p6", AMEPT_ES_P6, 1)
+#define AMEPT_A_SIZE(SIZE, CODE) \
+AMEPT_MEMORY_SHORT ("mla.st", SIZE, 32 + (CODE) - AMEPT_ES_E8) \
+AMEPT_MEMORY_LONG ("mla.st", SIZE, CODE, 4) \
+AMEPT_MEMORY_SHORT ("mla.tst", SIZE, 36 + (CODE) - AMEPT_ES_E8) \
+AMEPT_MEMORY_LONG ("mla.tst", SIZE, CODE, 6) \
+AMEPT_MEMORY_SHORT ("msa.st", SIZE, 40 + (CODE) - AMEPT_ES_E8) \
+AMEPT_MEMORY_LONG ("msa.st", SIZE, CODE, 5) \
+AMEPT_MEMORY_SHORT ("msa.tst", SIZE, 44 + (CODE) - AMEPT_ES_E8) \
+AMEPT_MEMORY_LONG ("msa.tst", SIZE, CODE, 7)
+AMEPT_A_SIZE ("e8", AMEPT_ES_E8)
+AMEPT_A_SIZE ("e16", AMEPT_ES_E16)
+AMEPT_A_SIZE ("e32", AMEPT_ES_E32)
+AMEPT_A_SIZE ("e64", AMEPT_ES_E64)
+AMEPT_M_NARROW ("mla", "e4", AMEPT_ES_E4, 4)
+AMEPT_M_NARROW ("msa", "e4", AMEPT_ES_E4, 5)
+#define AMEPT_P_SIZE(SIZE, CODE) \
+AMEPT_MEMORY_LONG ("mls.pst", SIZE, CODE, 8) \
+AMEPT_MEMORY_LONG ("mls.ptst", SIZE, CODE, 10) \
+AMEPT_MEMORY_LONG ("mss.pst", SIZE, CODE, 9) \
+AMEPT_MEMORY_LONG ("mss.ptst", SIZE, CODE, 11) \
+AMEPT_MEMORY_LONG ("mla.pst", SIZE, CODE, 12) \
+AMEPT_MEMORY_LONG ("mla.ptst", SIZE, CODE, 14) \
+AMEPT_MEMORY_LONG ("msa.pst", SIZE, CODE, 13) \
+AMEPT_MEMORY_LONG ("msa.ptst", SIZE, CODE, 15)
+AMEPT_P_SIZE ("e2", AMEPT_ES_E2)
+AMEPT_P_SIZE ("e4", AMEPT_ES_E4)
+AMEPT_P_SIZE ("e8", AMEPT_ES_E8)
+AMEPT_P_SIZE ("e16", AMEPT_ES_E16)
+AMEPT_P_SIZE ("e32", AMEPT_ES_E32)
+AMEPT_P_SIZE ("e64", AMEPT_ES_E64)
+AMEPT_MEMORY_LONG ("mls.pst", "p6", AMEPT_ES_P6, 8)
+AMEPT_MEMORY_LONG ("mss.pst", "p6", AMEPT_ES_P6, 9)
+#undef AMEPT_P_SIZE
+#undef AMEPT_A_SIZE
+#undef AMEPT_M_NARROW
+#undef AMEPT_M_FORMATS
+#undef AMEPT_M_FULL3
+#undef AMEPT_M_FULL
+#undef AMEPT_MEMORY_LONG
+#undef AMEPT_MEMORY_SHORT
+#define AMEPT_WHOLE(NAME, OP) \
+{NAME ".1r", 0, INSN_CLASS_XAMEPT, "Xb", \
+ AMEPT_WHOLE_MATCH | ((insn_t) OP << 20), \
+ AMEPT_MASK32 (AMEPT_WHOLE_VARIABLE), match_amept32, 0 }
+ AMEPT_WHOLE ("mls", 0),
+ AMEPT_WHOLE ("mss", 1),
+ AMEPT_WHOLE ("mla", 2),
+ AMEPT_WHOLE ("msa", 3),
+#undef AMEPT_WHOLE
+{"mzero", 0, INSN_CLASS_XAMEPT, "Xb", AMEPT_CONTROL_MATCH,
+ AMEPT_MASK32 (AMEPT_ZERO_VARIABLE), match_amept32, 0 },
+{"mdiscard", 0, INSN_CLASS_XAMEPT, "Xb", AMEPT_CONTROL_MATCH | UINT64_C (0x00100000),
+ UINT64_C (0xffffffff), match_amept32, 0 },
 
 /* Basic RVI instructions and aliases.  */
 {"unimp",       0, INSN_CLASS_ZCA, "",          0, 0xffffU, match_opcode, INSN_ALIAS },

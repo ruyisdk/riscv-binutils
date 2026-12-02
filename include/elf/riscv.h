@@ -95,6 +95,10 @@ START_RELOC_NUMBERS (elf_riscv_reloc_type)
   RELOC_NUMBER (R_RISCV_TLSDESC_LOAD_LO12, 63)
   RELOC_NUMBER (R_RISCV_TLSDESC_ADD_LO12, 64)
   RELOC_NUMBER (R_RISCV_TLSDESC_CALL, 65)
+#define RISCV_ZL_RELOC(name, number, field, bytes, pc, shift) \
+  RELOC_NUMBER (R_RISCV_XZL_##name, number)
+#include "elf/riscv-zl.def"
+#undef RISCV_ZL_RELOC
 END_RELOC_NUMBERS (R_RISCV_max)
 
 /* Internal relocations used exclusively by the relaxation pass.  */

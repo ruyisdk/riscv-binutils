@@ -1,0 +1,5 @@
+.*: Assembler messages:
+.*:1: Error: .*
+.*:2: Error: .*
+.*:3: Error: .*
+.*:4: Error: .*

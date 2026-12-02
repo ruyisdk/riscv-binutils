@@ -33,6 +33,9 @@ static inline unsigned int riscv_insn_length (insn_t insn)
     return 2;
   if ((insn & 0x1f) != 0x1f) /* 32-bit instructions.  */
     return 4;
+  /* The Xamept 0.2 Zl header needs the third parcel to determine length.  */
+  if ((insn & UINT64_C (0x1f0000007f)) == UINT64_C (0x170000005f))
+    return 8;
   if ((insn & 0x3f) == 0x1f) /* 48-bit instructions.  */
     return 6;
   if ((insn & 0x7f) == 0x3f) /* 64-bit instructions.  */
@@ -606,6 +609,8 @@ enum riscv_insn_class
   INSN_CLASS_ZACAS,
   INSN_CLASS_ZABHA_AND_ZACAS,
   INSN_CLASS_H,
+  INSN_CLASS_XAMEPT,
+  INSN_CLASS_XZL,
   INSN_CLASS_XANDESBFHCVT,
   INSN_CLASS_XANDESVBFHCVT,
   INSN_CLASS_XANDESVSINTLOAD,

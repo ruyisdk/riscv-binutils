@@ -24,6 +24,8 @@
 #include "disassemble.h"
 #include "libiberty.h"
 #include "opcode/riscv.h"
+#include "opcode/riscv-amept.h"
+#include "opcode/riscv-zl.h"
 #include "opintl.h"
 #include "elf-bfd.h"
 #include "elf/riscv.h"
@@ -58,6 +60,8 @@ struct riscv_private_data
   /* Default architecture string for the object file.  It will be changed once
      elf architecture attribute exits.  This is used for mapping symbol $x.  */
   const char* default_arch;
+  bool incompatible_amept_file;
+  bool incompatible_amept_region;
   /* Used for mapping symbols.  */
   int last_map_symbol;
   bfd_vma last_stop_offset;
@@ -146,7 +150,7 @@ parse_riscv_dis_option (char *option, struct disassemble_info *info)
       /* Invalid options with '=', no option name before '=',
        and no value after '='.  */
       opcodes_error_handler (_("unrecognized disassembler option with '=': %s"),
-                            option);
+			    option);
       return;
     }
 
@@ -311,6 +315,191 @@ riscv_zcmp_get_sregno (unsigned sreg_idx)
 {
   return sreg_idx > 1 ?
       sreg_idx + 16 : sreg_idx + 8;
+}
+
+static void
+print_amept_operand (disassemble_info *info, unsigned int reg,
+		    unsigned int type, unsigned int kc,
+		    unsigned int slot, bool acc)
+{
+  fprintf_styled_ftype print = info->fprintf_styled_func;
+  unsigned int bits = amept_type_width (type) << kc;
+  print (info->stream, dis_style_register, "%s%u", acc ? "acc" : "m", reg);
+  if (!acc && bits < 16)
+    print (info->stream, dis_style_text, "[%u]", slot);
+  else if (acc && slot)
+    print (info->stream, dis_style_text, "[%u]", slot);
+  else if (!acc && bits > 16)
+    print (info->stream, dis_style_text, "x%u", bits / 16);
+  print (info->stream, dis_style_text, ".%s", amept_type_name (type));
+}
+
+static void
+print_amept_red (disassemble_info *info, insn_t word)
+{
+  unsigned int kind = amept_field (word, 37, 3);
+  unsigned int type = amept_field (word, 39, 31);
+  print_amept_operand (info, amept_field (word, 7, 31), type, 0,
+		      amept_field (word, 61, 7), (kind & 2) != 0);
+  info->fprintf_styled_func (info->stream, dis_style_text, ",");
+  print_amept_operand (info, amept_field (word, 15, 31), type, 0,
+		      amept_field (word, 53, 7), (kind & 1) != 0);
+}
+
+static void
+print_amept_copy (disassemble_info *info, insn_t word)
+{
+  unsigned int op = amept_field (word, 25, 127);
+  unsigned int group = op ? 2 : 1U << amept_field (word, 58, 7);
+  for (unsigned int i = 0; i < 2; ++i)
+    {
+      bool acc = (op & (i == 0 ? 2 : 1)) != 0;
+      info->fprintf_styled_func (info->stream, dis_style_register, "%s%s%u",
+				i ? "," : "", acc ? "acc" : "m",
+				amept_field (word, i ? 15 : 7, 31));
+      if (!acc && group > 1)
+	info->fprintf_styled_func (info->stream, dis_style_text, "x%u", group);
+    }
+}
+
+static void
+print_amept_aux32 (disassemble_info *info, insn_t word)
+{
+  fprintf_styled_ftype print = info->fprintf_styled_func;
+  struct riscv_private_data *pd = info->private_data;
+  unsigned int op = amept_field (word, 25, 127);
+  unsigned int bank = op >= 52 ? 0 : op == 48 ? 1 : 2;
+  unsigned int d = amept_field (word, 7, 31);
+  unsigned int a = amept_field (word, 15, 31);
+  bool extract = bank == 0 && op < 56;
+  if (extract)
+    print (info->stream, dis_style_register, "%s,m%u", pd->riscv_gpr_names[d], a);
+  else
+    {
+      print (info->stream, dis_style_register, "m%u", d);
+      if (bank != 2)
+	print (info->stream, dis_style_register, ",%s", pd->riscv_gpr_names[a]);
+      else if (amept_field (word, 20, 3))
+	print (info->stream, dis_style_text, "x%u", 1U << amept_field (word, 20, 3));
+    }
+  if (bank == 0)
+    print (info->stream, dis_style_register, ",%s",
+	   pd->riscv_gpr_names[amept_field (word, 20, 31)]);
+}
+
+static void
+print_amept32 (disassemble_info *info, insn_t word)
+{
+  struct riscv_private_data *pd = info->private_data;
+  fprintf_styled_ftype print = info->fprintf_styled_func;
+  bool long_form = riscv_insn_length (word) == 8;
+  unsigned int op = amept_field (word, 25, 127);
+  unsigned int selector = amept_field (word, 20, 31);
+  bool special = !long_form && op == 48;
+  unsigned int bank = long_form ? (op & 4 ? 5 : 4)
+    : special ? (selector < 2 ? 7 : 6) : op >= 32 ? 5 : 4;
+  static const unsigned int groups[8] = {1, 2, 4, 1, 2, 4, 2, 4};
+  unsigned int group = long_form ? 1U << amept_field (word, 39, 3)
+				: groups[op & 7];
+  if (special)
+    op = selector < 2 ? selector : selector - 4;
+  bool acc = bank == 5 || bank == 7 || (bank == 6 && op >= 2);
+
+  if (bank == 7 && op == 1)
+    return;
+  print (info->stream, dis_style_register, "%s%u", acc ? "acc" : "m",
+	 amept_field (word, 7, 31));
+  if (bank == 4 && group != 1)
+    print (info->stream, dis_style_text, "x%u", group);
+  if (bank == 7)
+    return;
+  print (info->stream, dis_style_text, ",(");
+  print (info->stream, dis_style_register, "%s",
+	 pd->riscv_gpr_names[amept_field (word, 15, 31)]);
+  print (info->stream, dis_style_text, ")");
+  if (bank != 6)
+    {
+      print (info->stream, dis_style_text, ",");
+      print (info->stream, dis_style_register, "%s",
+	     pd->riscv_gpr_names[amept_field (word, 20, 31)]);
+    }
+}
+
+static void
+print_amept (disassemble_info *info, insn_t word)
+{
+  if (riscv_insn_length (word) == 4)
+    word = amept_expand_short (word);
+  fprintf_styled_ftype print = info->fprintf_styled_func;
+  bool cvt = amept_field (word, 12, 7) == 2;
+  unsigned int op = amept_field (word, 25, 127);
+  unsigned int kc = amept_field (word, 58, 7);
+  unsigned int td = amept_field (word, 39, 31);
+  unsigned int ta = amept_field (word, 48, 31);
+  unsigned int rm = amept_field (word, 44, 7);
+  bool floating = td >= 16 || ta >= 16;
+  bool dacc = !cvt || (op & 2) != 0;
+  print_amept_operand (info, amept_field (word, 7, 31), td, dacc ? 0 : kc,
+		      cvt ? amept_field (word, 61, 7) : 0, dacc);
+  print (info->stream, dis_style_text, ",");
+  print_amept_operand (info, amept_field (word, 15, 31), ta, kc,
+		      cvt ? amept_field (word, 53, 7) : 0,
+		      cvt && (op & 1) != 0);
+  if (!cvt)
+    {
+      print (info->stream, dis_style_text, ",");
+      print_amept_operand (info, amept_field (word, 20, 31),
+			  amept_field (word, 53, 31), kc, 0, false);
+      if (op >= 2)
+	print (info->stream, dis_style_text, ",sc%ua[%u],sc%ub[%u]",
+	       amept_field (word, 63, 1), amept_field (word, 37, 3),
+	       amept_field (word, 63, 1), amept_field (word, 61, 3));
+    }
+  if (floating || rm != 0)
+    print (info->stream, dis_style_text, ",%s", amept_round_name (rm, floating));
+  if (amept_field (word, 47, 1))
+    print (info->stream, dis_style_text, ",sat");
+}
+
+static void
+print_amept_ew (disassemble_info *info, insn_t word)
+{
+  struct riscv_private_data *pd = info->private_data;
+  fprintf_styled_ftype print = info->fprintf_styled_func;
+  unsigned int op = amept_field (word, 26, 63);
+  unsigned int ta = amept_field (word, 48, 31);
+  unsigned int kind = amept_field (word, 58, 7);
+  unsigned int b = amept_field (word, 20, 31);
+  bool acc = amept_field (word, 25, 1);
+  print (info->stream, dis_style_register, "%s%u.%s,%s%u.%s", acc ? "acc" : "m",
+	 amept_field (word, 7, 31), amept_type_name (amept_field (word, 39, 31)),
+	 acc ? "acc" : "m", amept_field (word, 15, 31), amept_type_name (ta));
+  if (!amept_ew_unary (op))
+    {
+      if (acc && (kind == 0 || kind >= 4))
+	{
+	  print (info->stream, dis_style_text, ",");
+	  print_amept_operand (info, b, amept_field (word, 53, 31), 0,
+			      amept_field (word, 61, 7), kind == 0);
+	}
+      else if (!acc && kind == 0)
+	print (info->stream, dis_style_register, ",m%u.%s", b,
+	       amept_type_name (amept_field (word, 53, 31)));
+      else if (kind == 1)
+	print (info->stream, dis_style_register, ",%s", pd->riscv_gpr_names[b]);
+      else
+	{
+	  int immediate = b | (amept_field (word, 37, 3) << 5);
+	  print (info->stream, dis_style_immediate, ",%d",
+		 immediate >= 64 ? immediate - 128 : immediate);
+	}
+    }
+  print (info->stream, dis_style_text, ",%s",
+	 amept_round_name (amept_field (word, 44, 7), ta >= 16));
+  if (amept_field (word, 47, 1))
+    print (info->stream, dis_style_text, ",sat");
+  if (op == AMEPT_EW_MUL2EXP + 1)
+    print (info->stream, dis_style_text, ",mod");
 }
 
 /* Print insn arguments for 32/64-bit code.  */
@@ -703,7 +892,11 @@ print_insn_args (const char *oparg, insn_t l, bfd_vma pc, disassemble_info *info
 #undef DECLARE_CSR
 	      }
 
-	    if (riscv_csr_hash[csr] != NULL)
+	    if ((csr == CSR_AMEPT_NLENB || csr == CSR_AMEPT_ROWS)
+		&& (pd->incompatible_amept_file || pd->incompatible_amept_region
+		    || !riscv_subset_supports (&pd->riscv_rps_dis, "xamepte")))
+	      print (info->stream, dis_style_immediate, "0x%x", csr);
+	    else if (riscv_csr_hash[csr] != NULL)
 	      if (riscv_subset_supports (&pd->riscv_rps_dis, "xtheadvector")
 		  && (csr == CSR_VSTART
 		      || csr == CSR_VXSAT
@@ -802,6 +995,64 @@ print_insn_args (const char *oparg, insn_t l, bfd_vma pc, disassemble_info *info
 	case 'X': /* Vendor-specific operands.  */
 	  switch (*++oparg)
 	    {
+	    case 'l':
+	      {
+		char code = *++oparg;
+		int64_t value = riscv_zl_signed (code, l);
+		if (code == 'd')
+		  print (info->stream, dis_style_register, "%s",
+			 pd->riscv_gpr_names[riscv_zl_extract (code, l)]);
+		else
+		  {
+		    switch (code)
+		      {
+		      case 'U':
+		      case 'b':
+		      case 'p':
+		      case 'q': value = riscv_zl_extract (code, l); break;
+		      case 'n': value = riscv_zl_extract (code, l) + 1; break;
+		      case 'z': value = 1 << riscv_zl_extract (code, l); break;
+		      case 'l':
+			if (((l >> 12) & 7) >= 6)
+			  value = riscv_zl_extract (code, l);
+			break;
+		      case 'h':
+			value = (((l >> 12) & 7) >= 6
+				 ? (int64_t) riscv_zl_extract ('l', l)
+				 : riscv_zl_signed ('l', l))
+				+ riscv_zl_extract ('h', l);
+			break;
+		      }
+		    print (info->stream, dis_style_immediate, "%" PRId64, value);
+		    if (strchr ("JKBCP", code)
+			|| (code == 'D'
+			    && !(((l >> 34) & 7) == 2 && ((l >> 12) & 7) == 2)))
+		      {
+			info->target = pc + value;
+			if (pd->xlen == 32)
+			  info->target &= UINT32_MAX;
+		      }
+		  }
+		break;
+	      }
+	    case 'a':
+	      print_amept (info, l);
+	      break;
+	    case 'b':
+	      print_amept32 (info, l);
+	      break;
+	    case 'e':
+	      print_amept_ew (info, l);
+	      break;
+	    case 'r':
+	      print_amept_red (info, l);
+	      break;
+	    case 'u':
+	      print_amept_aux32 (info, l);
+	      break;
+	    case 'v':
+	      print_amept_copy (info, l);
+	      break;
 	    case 't': /* Vendor-specific (T-head) operands.  */
 	      {
 		size_t n;
@@ -1066,7 +1317,7 @@ riscv_disassemble_insn (bfd_vma memaddr,
   int insnlen, i;
   bool printed;
 
-#define OP_HASH_IDX(i) ((i) & (riscv_insn_length (i) == 2 ? 0x3 : OP_MASK_OP))
+#define OP_HASH_IDX(i) ((i) & (((i) & 3) != 3 ? 3 : OP_MASK_OP))
 
   /* Build a hash table to shorten the search time.  */
   if (! init)
@@ -1079,6 +1330,9 @@ riscv_disassemble_insn (bfd_vma memaddr,
     }
 
   insnlen = riscv_insn_length (word);
+  if ((word & 31) == 31
+      && (pd->all_ext || riscv_subset_supports (&pd->riscv_rps_dis, "xzl")))
+    insnlen = riscv_zl_insn_length (word);
 
   /* RISC-V instructions are always little-endian.  */
   info->endian_code = BFD_ENDIAN_LITTLE;
@@ -1119,12 +1373,51 @@ riscv_disassemble_insn (bfd_vma memaddr,
 
       for (; op->name; op++)
 	{
+	  if (op->insn_class == INSN_CLASS_XAMEPT
+	      && (pd->incompatible_amept_file || pd->incompatible_amept_region))
+	    continue;
+	  if (!pd->all_ext && op->insn_class == INSN_CLASS_XAMEPT)
+	    {
+	      unsigned int fp = amept_fp_requirement (word);
+	      if (fp && !riscv_subset_supports (&pd->riscv_rps_dis,
+					      fp == 2 ? "d" : "f"))
+		continue;
+	    }
 	  /* Ignore macro insns.  */
+	  if (op->insn_class == INSN_CLASS_XZL)
+	    {
+	      if (strstr (op->args, "Xlb")
+		  && riscv_zl_extract ('b', word) >= pd->xlen)
+		continue;
+	      if (strstr (op->args, "Xln")
+		  && riscv_zl_extract ('p', word)
+		     + riscv_zl_extract ('n', word) + 1 > pd->xlen)
+		continue;
+	      if (strstr (op->args, "Xlz")
+		  && riscv_zl_extract ('z', word) == 3)
+		continue;
+	    }
 	  if (op->pinfo == INSN_MACRO)
 	    continue;
 	  /* Does the opcode match?  */
 	  if (! (op->match_func) (op, word))
 	    continue;
+	  if (!pd->all_ext && op->insn_class == INSN_CLASS_XAMEPT)
+	    {
+	      unsigned int needed = amept_requirements (word);
+	      bool missing = false;
+	      for (unsigned int i = 0; i < ARRAY_SIZE (amept_feature_names); ++i)
+		if ((needed & (1U << i))
+		    && !riscv_subset_supports (&pd->riscv_rps_dis, amept_feature_names[i]))
+		  missing = true;
+	      if ((needed & AMEPT_ANY64)
+		  && !riscv_subset_supports (&pd->riscv_rps_dis, "xameptfp64mm")
+		  && !riscv_subset_supports (&pd->riscv_rps_dis, "xameptfp32fp64mm")
+		  && !riscv_subset_supports (&pd->riscv_rps_dis, "xamepti16i64mm"))
+		missing = true;
+	      if (missing)
+		continue;
+	    }
 	  /* Is this a pseudo-instruction and may we print it as such?  */
 	  if (pd->no_aliases && (op->pinfo & INSN_ALIAS))
 	    continue;
@@ -1202,6 +1495,8 @@ riscv_disassemble_insn (bfd_vma memaddr,
 	      break;
 	    case INSN_JSR:
 	      info->insn_type = dis_jsr;
+	      if (op->insn_class == INSN_CLASS_XZL && EXTRACT_OPERAND (RD, word) == 0)
+		info->insn_type = dis_branch;
 	      break;
 	    case INSN_DREF:
 	      info->insn_type = dis_dref;
@@ -1257,7 +1552,8 @@ riscv_dis_parse_subset (struct disassemble_info *info, const char *arch_new)
   if (arch_subset_list == NULL || strcmp (arch_subset_list, arch_new) != 0)
     {
       riscv_release_subset_list (pd->riscv_rps_dis.subset_list);
-      riscv_parse_subset (&pd->riscv_rps_dis, arch_new);
+      bool valid = riscv_parse_subset (&pd->riscv_rps_dis, arch_new);
+      pd->incompatible_amept_region = !valid && strstr (arch_new, "_xamept");
       riscv_arch_str (pd->xlen, pd->riscv_rps_dis.subset_list,
 		      true/* update */);
     }
@@ -1632,6 +1928,7 @@ riscv_init_disasm_info (struct disassemble_info *info)
 
   info->private_data = pd;
   riscv_dis_parse_subset (info, pd->default_arch);
+  pd->incompatible_amept_file = pd->incompatible_amept_region;
   return true;
 }
 
@@ -1710,6 +2007,38 @@ print_insn_riscv (bfd_vma memaddr, struct disassemble_info *info)
       insn = (insn_t) bfd_getl16 (packet);
       dump_size = riscv_insn_length (insn);
       riscv_disassembler = riscv_disassemble_insn;
+      struct riscv_private_data *pd = info->private_data;
+      bool zl = pd->all_ext
+		|| riscv_subset_supports (&pd->riscv_rps_dis, "xzl");
+      if ((insn & 31) == 31 && zl)
+	{
+	  bytes_fetched = fetch_insn (memaddr, packet, 6, info, &status);
+	  if (status != 0 || bytes_fetched != 6)
+	    {
+	      if (!bytes_fetched)
+		{
+		  (*info->memory_error_func) (status, memaddr, info);
+		  return -1;
+		}
+	      dump_size = bytes_fetched;
+	      info->bytes_per_chunk = dump_size;
+	      riscv_disassembler = riscv_disassemble_data;
+	      goto print;
+	    }
+	  dump_size = riscv_zl_insn_length (bfd_get_bits (packet, 48, false));
+	  if (!dump_size)
+	    {
+	      dump_size = 6;
+	      info->bytes_per_chunk = 2;
+	      riscv_disassembler = riscv_disassemble_data;
+	    }
+	}
+      else if ((insn & 0x7f) == 0x5f)
+	{
+	  bytes_fetched = fetch_insn (memaddr, packet, 6, info, &status);
+	  if (status == 0 && bytes_fetched == 6)
+	    dump_size = riscv_insn_length (bfd_get_bits (packet, 48, false));
+	}
     }
 
   bytes_fetched = fetch_insn (memaddr, packet, dump_size, info, &status);
@@ -1738,7 +2067,7 @@ print_insn_riscv (bfd_vma memaddr, struct disassemble_info *info)
 
 bool
 riscv_symbol_is_valid (asymbol * sym,
-                       struct disassemble_info * info ATTRIBUTE_UNUSED)
+		       struct disassemble_info * info ATTRIBUTE_UNUSED)
 {
   const char * name;
 
@@ -1808,7 +2137,7 @@ disassembler_options_riscv (void)
       args[RISCV_OPTION_ARG_PRIV_SPEC].name = "SPEC";
       priv_spec_count = PRIV_SPEC_CLASS_DRAFT - PRIV_SPEC_EARLIEST;
       args[RISCV_OPTION_ARG_PRIV_SPEC].values
-        = XNEWVEC (const char *, priv_spec_count + 1);
+	= XNEWVEC (const char *, priv_spec_count + 1);
       for (i = 0; i < priv_spec_count; i++)
 	args[RISCV_OPTION_ARG_PRIV_SPEC].values[i]
 	  = riscv_priv_specs[PRIV_SPEC_EARLIEST - PRIV_SPEC_CLASS_NONE - 1 + i].name;
@@ -1886,7 +2215,7 @@ with the -M switch (multiple options should be separated by commas):\n"));
 	  if (opts->arg != NULL && opts->arg[i] != NULL)
 	    len += strlen (opts->arg[i]->name);
 	  fprintf (stream, "%*c %s", (int) (max_len - len), ' ',
-                   opts->description[i]);
+		   opts->description[i]);
 	}
       fprintf (stream, "\n");
     }

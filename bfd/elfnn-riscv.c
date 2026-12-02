@@ -965,6 +965,7 @@ riscv_elf_check_relocs (bfd *abfd, struct bfd_link_info *info,
       unsigned int r_symndx;
       struct elf_link_hash_entry *h;
       bool is_abs_symbol = false;
+      bool is_tls_symbol = false;
 
       r_symndx = ELFNN_R_SYM (rel->r_info);
       r_type = ELFNN_R_TYPE (rel->r_info);
@@ -985,6 +986,7 @@ riscv_elf_check_relocs (bfd *abfd, struct bfd_link_info *info,
 	    return false;
 
 	  is_abs_symbol = isym->st_shndx == SHN_ABS ? true : false;
+	  is_tls_symbol = ELF_ST_TYPE (isym->st_info) == STT_TLS;
 
 	  /* Check relocation against local STT_GNU_IFUNC symbol.  */
 	  if (ELF_ST_TYPE (isym->st_info) == STT_GNU_IFUNC)
@@ -1140,6 +1142,18 @@ riscv_elf_check_relocs (bfd *abfd, struct bfd_link_info *info,
 		}
 	    }
 	  /* Fall through.  */
+
+#define RISCV_ZL_RELOC(name, number, field, bytes, pc, shift) \
+	case R_RISCV_XZL_##name:
+#include "elf/riscv-zl.def"
+#undef RISCV_ZL_RELOC
+	  if (bfd_link_pic (info) || is_tls_symbol
+	      || (h != NULL && (h->type == STT_GNU_IFUNC
+			       || h->type == STT_TLS || h->def_dynamic)))
+	    return bad_static_reloc (abfd, r_type, h);
+	  if (h != NULL)
+	    h->non_got_ref = 1;
+	  break;
 
 	case R_RISCV_JAL:
 	case R_RISCV_BRANCH:
@@ -2001,6 +2015,14 @@ perform_relocation (const reloc_howto_type *howto,
 
   switch (ELFNN_R_TYPE (rel->r_info))
     {
+#define RISCV_ZL_RELOC(name, number, field, bytes, pc, shift) \
+    case R_RISCV_XZL_##name:
+#include "elf/riscv-zl.def"
+#undef RISCV_ZL_RELOC
+      return riscv_elf_zl_apply (ELFNN_R_TYPE (rel->r_info), value,
+				 ARCH_SIZE, contents, input_section->size,
+				 rel->r_offset);
+
     case R_RISCV_HI20:
     case R_RISCV_TPREL_HI20:
     case R_RISCV_PCREL_HI20:
@@ -2347,12 +2369,34 @@ riscv_resolve_pcrel_lo_relocs (riscv_pcrel_relocs *p)
 
       riscv_pcrel_hi_reloc search = {r->address, 0, 0, 0};
       riscv_pcrel_hi_reloc *entry = htab_find (p->hi_relocs, &search);
+      if (r->howto->type == R_RISCV_XZL_PCREL_HI32)
+	{
+	  const char *error = NULL;
+	  if (entry == NULL || entry->type != R_RISCV_XZL_PCREL_LO32)
+	    error = _("xzl hi32 missing matching xzl pcrel_lo32");
+	  else if (r->reloc->r_addend != 0)
+	    error = _("xzl pcrel_hi32 anchor must have zero addend");
+	  else if (perform_relocation (r->howto, r->reloc, entry->value,
+				       r->input_section, input_bfd, r->contents)
+		   != bfd_reloc_ok)
+	    error = _("invalid xzl pcrel_hi32 relocation");
+	  if (error != NULL)
+	    {
+	      (*r->info->callbacks->reloc_dangerous)
+		(r->info, error, input_bfd, r->input_section,
+		 r->reloc->r_offset);
+	      return false;
+	    }
+	  continue;
+	}
       /* There may be a risk if the %pcrel_lo with addend refers to
 	 an IFUNC symbol.  The %pcrel_hi has been relocated to plt,
 	 so the corresponding %pcrel_lo with addend looks wrong.  */
       char *string = NULL;
       if (entry == NULL)
 	string = _("%pcrel_lo missing matching %pcrel_hi");
+      else if (entry->type == R_RISCV_XZL_PCREL_LO32)
+	string = _("standard pcrel_lo cannot use an xzl anchor");
       else if (entry->type == R_RISCV_GOT_HI20
 	       && r->reloc->r_addend != 0)
 	string = _("%pcrel_lo with addend isn't allowed for R_RISCV_GOT_HI20");
@@ -2799,6 +2843,33 @@ riscv_elf_relocate_section (struct bfd_link_info *info,
 	  /* These require nothing of us at all.  */
 	  continue;
 
+	case R_RISCV_XZL_PCREL_LO32:
+	  if (!riscv_record_pcrel_hi_reloc (&pcrel_relocs, pc,
+					  relocation + rel->r_addend, r_type,
+					  false))
+	    return false;
+	  break;
+	case R_RISCV_XZL_PCREL_HI32:
+	  if (!riscv_record_pcrel_lo_reloc (&pcrel_relocs, relocation, rel,
+					  input_section, info, howto, contents))
+	    return false;
+	  continue;
+	case R_RISCV_XZL_ABS32:
+	case R_RISCV_XZL_ABS46:
+	case R_RISCV_XZL_PCREL32:
+	case R_RISCV_XZL_PCREL46:
+	case R_RISCV_XZL_HI32:
+	case R_RISCV_XZL_LO32:
+	case R_RISCV_XZL_I26:
+	case R_RISCV_XZL_S26:
+	case R_RISCV_XZL_P30:
+	case R_RISCV_XZL_J32:
+	case R_RISCV_XZL_J48:
+	case R_RISCV_XZL_R23:
+	case R_RISCV_XZL_T26:
+	case R_RISCV_XZL_B21:
+	case R_RISCV_XZL_C21:
+	case R_RISCV_XZL_D21:
 	case R_RISCV_HI20:
 	case R_RISCV_BRANCH:
 	case R_RISCV_RVC_BRANCH:
@@ -4974,6 +5045,52 @@ riscv_relax_skip_paired_relax (asection *sec, Elf_Internal_Rela *relocs,
    obsolete bytes.  */
 
 static bool
+_bfd_riscv_relax_zl (bfd *abfd, asection *sec, asection *sym_sec,
+		     struct bfd_link_info *info, Elf_Internal_Rela *rel,
+		     bfd_vma symval, bfd_vma max_alignment ATTRIBUTE_UNUSED,
+		     bfd_vma reserve_size ATTRIBUTE_UNUSED, bool *again,
+		     riscv_pcgp_relocs *pcgp_relocs,
+		     bool undefined_weak)
+{
+  unsigned int type = ELFNN_R_TYPE (rel->r_info);
+  bfd_byte *contents = elf_section_data (sec)->this_hdr.contents;
+  bfd_vma value = symval;
+  uint64_t word;
+  unsigned int replacement;
+  if (ARCH_SIZE != 64 || undefined_weak || rel->r_addend != 0
+      || rel->r_offset > sec->size || sec->size - rel->r_offset < 8)
+    return true;
+  if (type == R_RISCV_XZL_ABS46)
+    {
+      if (!bfd_is_abs_section (sym_sec))
+	return true;
+      replacement = R_RISCV_XZL_ABS32;
+      word = UINT64_C (0x1f);
+    }
+  else
+    {
+      if (sym_sec != sec)
+	return true;
+      value -= sec_addr (sec) + rel->r_offset;
+      replacement = type == R_RISCV_XZL_J48 ? R_RISCV_XZL_J32
+					   : R_RISCV_XZL_PCREL32;
+      word = type == R_RISCV_XZL_J48 ? UINT64_C (0x7f)
+				    : UINT64_C (0x80000001f);
+    }
+  if ((bfd_signed_vma) value != (int32_t) value)
+    return true;
+  if (type == R_RISCV_XZL_J48 && (value & 1))
+    return true;
+  word |= bfd_getl32 (contents + rel->r_offset) & 0xf80;
+  bfd_putl32 (word, contents + rel->r_offset);
+  bfd_putl16 (word >> 32, contents + rel->r_offset + 4);
+  rel->r_info = ELFNN_R_INFO (ELFNN_R_SYM (rel->r_info), replacement);
+  *again = true;
+  return riscv_relax_delete_bytes (abfd, sec, rel->r_offset + 6, 2,
+				   info, pcgp_relocs, rel + 1, false);
+}
+
+static bool
 riscv_relax_select_shorten (bfd *abfd ATTRIBUTE_UNUSED, asection *sec,
 			    struct bfd_link_info *info,
 			    Elf_Internal_Rela *relocs, unsigned int *i,
@@ -5001,6 +5118,10 @@ riscv_relax_select_shorten (bfd *abfd ATTRIBUTE_UNUSED, asection *sec,
     f = _bfd_riscv_relax_pc;
   else if (type == R_RISCV_JAL)
     f = _bfd_riscv_relax_jal;
+  else if (type == R_RISCV_XZL_ABS46
+	   || type == R_RISCV_XZL_PCREL46
+	   || type == R_RISCV_XZL_J48)
+    f = _bfd_riscv_relax_zl;
   else
     return true;
 

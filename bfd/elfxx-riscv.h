@@ -27,6 +27,9 @@
 
 #define RISCV_UNKNOWN_VERSION -1
 
+extern bfd_reloc_status_type riscv_elf_zl_apply
+  (unsigned int, bfd_vma, unsigned int, bfd_byte *, bfd_size_type, bfd_vma);
+
 #define is_riscv_elf(bfd)				\
   (bfd_get_flavour (bfd) == bfd_target_elf_flavour	\
    && elf_tdata (bfd) != NULL				\

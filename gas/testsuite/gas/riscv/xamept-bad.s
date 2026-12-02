@@ -1,0 +1,16 @@
+	mls.st.e8 m1x2,(a0),a1
+	mla.st.e64 acc1,(a0),a1
+	mmacc acc0.int32,m0.int8,m1.int8,rne
+	mcvt m0.e4m3,acc0.fp32
+	mdiscard acc0
+	mss.st.e8 m0,(a0)
+	mss.tst.e2 m0,(a0)
+	mla.st.e32 acc0,(a0)
+	msa.tst.e32 acc0,(a0)
+	mls.pst.e8 m0,(a0)
+	mls.ptst.e8 m0,(a0)
+	mls.st.e8 m0,(a0),
+	mls.1r sc2a,(a0)
+	mls.1r sc1a[0],(a0)
+	mla.1r sc1a,(a0)
+	mls.st.e8 sc0bx2,(a0)

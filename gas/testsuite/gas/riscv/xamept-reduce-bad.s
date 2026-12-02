@@ -1,0 +1,12 @@
+	mredmax.row acc0.int32,m0x2.int32
+	mredmin.col m0.int8,m1[0].int8
+	mredmax.row m0x2.int8,m2x2.int8
+	mredmax.row acc1.fp64,acc2.fp64
+	mredmin.col acc0.fp32,acc1.fp32,dyn
+	mredmin.col acc0.fp32,acc1.fp32,sat
+	mmv m0x2,m1x2
+	mmv acc0,m0
+	mmv.x.m.e32 a0,m0x2,a1
+	mmv.m.x.e32 m0,a0,0
+	mfill.e16 m0x2,a0
+	mid.col.e64 m2x4

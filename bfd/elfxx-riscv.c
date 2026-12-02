@@ -26,6 +26,7 @@
 #include "elf-bfd.h"
 #include "elf/riscv.h"
 #include "opcode/riscv.h"
+#include "opcode/riscv-zl.h"
 #include "libiberty.h"
 #include "elfxx-riscv.h"
 #include "safe-ctype.h"
@@ -1031,6 +1032,93 @@ struct riscv_profiles
   const char *profile_string;
 };
 
+static bfd_reloc_status_type
+riscv_elf_zl_reloc (bfd *abfd, arelent *reloc, asymbol *symbol, void *data,
+		    asection *section, bfd *output, char **error)
+{
+  bfd_vma value;
+  if (output != NULL)
+    return bfd_elf_generic_reloc (abfd, reloc, symbol, data, section,
+				  output, error);
+  if (reloc->howto->type == R_RISCV_XZL_PCREL_HI32)
+    {
+      *error = _("xzl paired relocation requires the ELF linker");
+      return bfd_reloc_notsupported;
+    }
+  if (bfd_is_und_section (symbol->section) && !(symbol->flags & BSF_WEAK))
+    return bfd_reloc_undefined;
+  value = symbol->value + symbol->section->output_offset + reloc->addend;
+  if (symbol->section->output_section != NULL)
+    value += symbol->section->output_section->vma;
+  if (reloc->howto->pc_relative)
+    value -= section->output_section->vma + section->output_offset
+	     + reloc->address;
+  return riscv_elf_zl_apply (reloc->howto->type, value,
+			     bfd_get_arch_size (abfd), data, section->size,
+			     reloc->address);
+}
+
+static reloc_howto_type zl_howto_table[] =
+{
+#define RISCV_ZL_RELOC(name, number, field, bytes, pc, shift) \
+  HOWTO (number, 0, bytes, 64, pc, 0, complain_overflow_dont, \
+	 riscv_elf_zl_reloc, "R_RISCV_XZL_" #name, false, 0, 0, pc),
+#include "elf/riscv-zl.def"
+#undef RISCV_ZL_RELOC
+};
+
+/* Apply scattered fields parcel by parcel, including six-byte instructions.  */
+bfd_reloc_status_type
+riscv_elf_zl_apply (unsigned int type, bfd_vma value, unsigned int xlen,
+		    bfd_byte *contents, bfd_size_type size, bfd_vma offset)
+{
+  char code;
+  unsigned int bytes, i;
+  int shift;
+  uint64_t word = 0;
+  int64_t signed_value;
+  switch (type)
+    {
+#define RISCV_ZL_RELOC(name, number, field, length, pc, scale) \
+    case number: code = field; bytes = length; shift = scale; break;
+#include "elf/riscv-zl.def"
+#undef RISCV_ZL_RELOC
+    default: return bfd_reloc_notsupported;
+    }
+  if (offset > size || bytes > size - offset)
+    return bfd_reloc_outofrange;
+  for (i = 0; i < bytes; i += 2)
+    word |= (uint64_t) bfd_getl16 (contents + offset + i) << (i * 8);
+  if ((word & 31) != 31 || riscv_zl_insn_length (word) != bytes)
+    return bfd_reloc_dangerous;
+  if (xlen == 32)
+    value = (bfd_vma) (int64_t) (int32_t) value;
+  signed_value = (int64_t) value;
+  if (shift == 32)
+    {
+      if (xlen != 64)
+	return bfd_reloc_notsupported;
+      if (type == R_RISCV_XZL_PCREL_HI32)
+	value -= (bfd_vma) (int64_t) (int32_t) value;
+      signed_value = (int32_t) (value >> 32);
+    }
+  else if (shift == -1)
+    {
+      if (value & (xlen / 8 - 1))
+	return bfd_reloc_overflow;
+      signed_value /= xlen / 8;
+    }
+  if (type == R_RISCV_XZL_LO32 || type == R_RISCV_XZL_PCREL_LO32)
+    signed_value = (int32_t) value;
+  if (!riscv_zl_fits (code, signed_value))
+    return bfd_reloc_overflow;
+  word = (word & ~riscv_zl_encode (code, UINT64_MAX))
+	 | riscv_zl_encode (code, signed_value);
+  for (i = 0; i < bytes; i += 2)
+    bfd_putl16 (word >> (i * 8), contents + offset + i);
+  return bfd_reloc_ok;
+}
+
 /* Given a BFD reloc type, return a howto structure.  */
 
 reloc_howto_type *
@@ -1038,6 +1126,16 @@ riscv_reloc_type_lookup (bfd *abfd ATTRIBUTE_UNUSED,
 			 bfd_reloc_code_real_type code)
 {
   unsigned int i;
+
+  switch (code)
+    {
+#define RISCV_ZL_RELOC(name, number, field, bytes, pc, shift) \
+    case BFD_RELOC_RISCV_XZL_##name: \
+      return &zl_howto_table[number - R_RISCV_XZL_ABS32];
+#include "elf/riscv-zl.def"
+#undef RISCV_ZL_RELOC
+    default: break;
+    }
 
   for (i = 0; i < ARRAY_SIZE (riscv_reloc_map); i++)
     if (riscv_reloc_map[i].bfd_val == code)
@@ -1052,6 +1150,10 @@ riscv_reloc_name_lookup (bfd *abfd ATTRIBUTE_UNUSED, const char *r_name)
 {
   unsigned int i;
 
+  for (i = 0; i < ARRAY_SIZE (zl_howto_table); ++i)
+    if (strcasecmp (zl_howto_table[i].name, r_name) == 0)
+      return &zl_howto_table[i];
+
   for (i = 0; i < ARRAY_SIZE (howto_table); i++)
     if (howto_table[i].name && strcasecmp (howto_table[i].name, r_name) == 0)
       return &howto_table[i];
@@ -1062,9 +1164,12 @@ riscv_reloc_name_lookup (bfd *abfd ATTRIBUTE_UNUSED, const char *r_name)
 reloc_howto_type *
 riscv_elf_rtype_to_howto (bfd *abfd, unsigned int r_type)
 {
+  if (r_type >= R_RISCV_XZL_ABS32 && r_type <= R_RISCV_XZL_PCREL_LO32)
+    return &zl_howto_table[r_type - R_RISCV_XZL_ABS32];
   if (r_type < ARRAY_SIZE (howto_table))
     return &howto_table[r_type];
-  else if (r_type < R_RISCV_max + ARRAY_SIZE (howto_table_internal))
+  else if (r_type >= R_RISCV_max
+	   && r_type < R_RISCV_max + ARRAY_SIZE (howto_table_internal))
     return &howto_table_internal[r_type - R_RISCV_max];
   else
     {
@@ -1209,6 +1314,19 @@ struct riscv_implicit_subset
 /* Please added in order since this table is only run once time.  */
 static const struct riscv_implicit_subset riscv_implicit_subsets[] =
 {
+  {"xamept", "+xameptg,+xameptn", check_implicit_always},
+  {"xameptxnofp8fp32mm", "+xameptxofp8fp32mm", check_implicit_always},
+  {"xameptxnofp4fp32mm", "+xameptxofp4fp32mm", check_implicit_always},
+  {"xameptfp64mm", "+xameptg,+d", check_implicit_always},
+  {"xameptfp32fp64mm", "+xameptg,+d", check_implicit_always},
+  {"xamepti16i64mm", "+xameptc", check_implicit_always},
+  {"xameptxofp8fp32mm", "+xameptc,+f", check_implicit_always},
+  {"xameptxofp4fp32mm", "+xameptc,+f", check_implicit_always},
+  {"xameptg", "+xameptc", check_implicit_always},
+  {"xameptn", "+xameptc,+f", check_implicit_always},
+  {"xameptc", "+xamepte", check_implicit_always},
+  {"xamepte", "+c,+zicsr", check_implicit_always},
+  {"xzl", "+c", check_implicit_always},
   {"g", "+i,+m,+a,+f,+d,+zicsr,+zifencei", check_implicit_always},
   {"e", "+i", check_implicit_always},
   {"i", "+zicsr,+zifencei", check_implicit_for_i},
@@ -1663,6 +1781,19 @@ static const struct riscv_supported_ext riscv_supported_std_zxm_ext[] =
 
 static const struct riscv_supported_ext riscv_supported_vendor_x_ext[] =
 {
+  {"xamept", ISA_SPEC_CLASS_DRAFT, 0, 4, 0 },
+  {"xamepte", ISA_SPEC_CLASS_DRAFT, 0, 4, 0 },
+  {"xameptc", ISA_SPEC_CLASS_DRAFT, 0, 4, 0 },
+  {"xameptg", ISA_SPEC_CLASS_DRAFT, 0, 4, 0 },
+  {"xameptn", ISA_SPEC_CLASS_DRAFT, 0, 4, 0 },
+  {"xameptfp64mm", ISA_SPEC_CLASS_DRAFT, 0, 4, 0 },
+  {"xameptfp32fp64mm", ISA_SPEC_CLASS_DRAFT, 0, 4, 0 },
+  {"xamepti16i64mm", ISA_SPEC_CLASS_DRAFT, 0, 4, 0 },
+  {"xameptxofp8fp32mm", ISA_SPEC_CLASS_DRAFT, 0, 4, 0 },
+  {"xameptxofp4fp32mm", ISA_SPEC_CLASS_DRAFT, 0, 4, 0 },
+  {"xameptxnofp8fp32mm", ISA_SPEC_CLASS_DRAFT, 0, 4, 0 },
+  {"xameptxnofp4fp32mm", ISA_SPEC_CLASS_DRAFT, 0, 4, 0 },
+  {"xzl", ISA_SPEC_CLASS_DRAFT, 0, 1, 0 },
   {"xandesbfhcvt",	ISA_SPEC_CLASS_DRAFT,	5, 0, 0 },
   {"xandesvbfhcvt",	ISA_SPEC_CLASS_DRAFT,	5, 0, 0 },
   {"xandesvsintload",	ISA_SPEC_CLASS_DRAFT,	5, 0, 0 },
@@ -2269,6 +2400,27 @@ riscv_parse_check_conflicts (riscv_parse_subset_t *rps)
   riscv_subset_t *subset = NULL;
   int xlen = *rps->xlen;
   bool no_conflict = true;
+
+  if (riscv_lookup_subset (rps->subset_list, "xzl", &subset)
+      && (subset->major_version != 0 || subset->minor_version != 1))
+    {
+      rps->error_handler (_("xzl requires experimental encoding version 0.1"));
+      return false;
+    }
+  for (subset = rps->subset_list->head; subset; subset = subset->next)
+    if (strncmp (subset->name, "xamept", 6) == 0
+	&& (subset->major_version != 0 || subset->minor_version != 4))
+      {
+	rps->error_handler (_("%s requires experimental encoding version 0.4"),
+			    subset->name);
+	no_conflict = false;
+      }
+  if (riscv_subset_supports (rps, "xamepte")
+      && riscv_subset_supports (rps, "ztt"))
+    {
+      rps->error_handler (_("xamept and ztt objects or extensions cannot be mixed"));
+      no_conflict = false;
+    }
 
   if (riscv_subset_supports (rps, "e")
       && riscv_subset_supports (rps, "h"))
@@ -3105,6 +3257,10 @@ riscv_multi_subset_supports (riscv_parse_subset_t *rps,
       return riscv_subset_supports (rps, "svinval");
     case INSN_CLASS_H:
       return riscv_subset_supports (rps, "h");
+    case INSN_CLASS_XAMEPT:
+      return riscv_subset_supports (rps, "xamepte");
+    case INSN_CLASS_XZL:
+      return riscv_subset_supports (rps, "xzl");
     case INSN_CLASS_XANDESBFHCVT:
       return riscv_subset_supports (rps, "xandesbfhcvt");
     case INSN_CLASS_XANDESVBFHCVT:
@@ -3467,6 +3623,10 @@ riscv_multi_subset_supports_ext (riscv_parse_subset_t *rps,
       return "svinval";
     case INSN_CLASS_H:
       return _("h");
+    case INSN_CLASS_XAMEPT:
+      return "xamepte";
+    case INSN_CLASS_XZL:
+      return "xzl";
     case INSN_CLASS_XANDESBFHCVT:
       return "xandesbfhcvt";
     case INSN_CLASS_XANDESVBFHCVT:
@@ -3932,6 +4092,22 @@ riscv_merge_attributes (bfd *ibfd, struct bfd_link_info *info,
   if (bfd_get_section_by_name (ibfd, sec_name) == NULL)
     return true;
 
+  in_attr = elf_known_obj_attributes_proc (ibfd);
+  out_attr = elf_known_obj_attributes_proc (obfd);
+  const char *arch = in_attr[Tag_RISCV_arch].s;
+  /* The first architecture string is copied without passing through merge.  */
+  if (arch && strstr (arch, "_xamept") && !out_attr[Tag_RISCV_arch].s)
+    {
+      riscv_subset_list_t subsets = {0};
+      unsigned int xlen;
+      riscv_parse_subset_t rps =
+	{&subsets, _bfd_error_handler, &xlen, NULL, false};
+      bool valid = riscv_parse_subset (&rps, arch);
+      riscv_release_subset_list (&subsets);
+      if (!valid)
+	return false;
+    }
+
   if (!elf_known_obj_attributes_proc (obfd)[0].i)
     {
       /* This is the first object.  Copy the attributes.  */
@@ -3973,9 +4149,6 @@ riscv_merge_attributes (bfd *ibfd, struct bfd_link_info *info,
 
       return true;
     }
-
-  in_attr = elf_known_obj_attributes_proc (ibfd);
-  out_attr = elf_known_obj_attributes_proc (obfd);
 
   for (i = LEAST_KNOWN_OBJ_ATTRIBUTE; i < NUM_KNOWN_OBJ_ATTRIBUTES; i++)
     {

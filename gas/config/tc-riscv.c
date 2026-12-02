@@ -31,6 +31,8 @@
 #include "bfd/elfxx-riscv.h"
 #include "elf/riscv.h"
 #include "opcode/riscv.h"
+#include "opcode/riscv-amept.h"
+#include "opcode/riscv-zl.h"
 
 #include <stdint.h>
 
@@ -73,6 +75,7 @@ enum riscv_csr_class
   CSR_CLASS_ZCMT,	/* zcmt only */
   CSR_CLASS_ZICFISS,	/* Zicfiss */
   CSR_CLASS_V,		/* rvv only */
+  CSR_CLASS_XAMEPT,
   CSR_CLASS_DEBUG,	/* debug CSR */
   CSR_CLASS_H,		/* hypervisor */
   CSR_CLASS_H_32,	/* hypervisor, rv32 only */
@@ -486,6 +489,10 @@ const char FLT_CHARS[] = "rRsSfFdDxXpPhHbB";
 
 /* Indicate ELF attributes are explicitly set.  */
 static bool explicit_attr = false;
+static bool amept_used = false;
+static unsigned int amept_fp_used;
+static unsigned int amept_features_used;
+static bool zl_used = false;
 
 /* Indicate CSR or priv instructions are explicitly used.  */
 static bool explicit_priv_attr = false;
@@ -763,6 +770,8 @@ riscv_target_format (void)
 static inline unsigned int
 insn_length (const struct riscv_cl_insn *insn)
 {
+  if (insn->insn_mo->insn_class == INSN_CLASS_XZL)
+    return riscv_zl_insn_length (insn->insn_opcode);
   return riscv_insn_length (insn->insn_opcode);
 }
 
@@ -1097,6 +1106,15 @@ riscv_csr_address (const char *csr_name,
       break;
     case CSR_CLASS_V:
       extension = "zve32x";
+      break;
+    case CSR_CLASS_XAMEPT:
+      if (!riscv_subset_supports (&riscv_rps_as, "xamepte"))
+	{
+	  as_bad (_("CSR `%s' requires xamepte0p4"), csr_name);
+	  return -1U;
+	}
+      extension = "xamepte";
+      amept_used = true;
       break;
     case CSR_CLASS_SMAIA_32:
       is_rv32_only = true;
@@ -1502,7 +1520,9 @@ validate_riscv_insn (const struct riscv_opcode *opc, int length)
   insn_t required_bits;
 
   if (length == 0)
-    length = riscv_insn_length (opc->match);
+    length = opc->insn_class == INSN_CLASS_XZL
+	     ? riscv_zl_insn_length (opc->match)
+	     : riscv_insn_length (opc->match);
   /* We don't support instructions longer than 64-bits yet.  */
   if (length > 8)
     length = 8;
@@ -1708,6 +1728,18 @@ validate_riscv_insn (const struct riscv_opcode *opc, int length)
 	case 'X': /* Vendor-specific operands.  */
 	  switch (*++oparg)
 	    {
+	    case 'l':
+	      used_bits |= riscv_zl_encode (*++oparg, UINT64_MAX);
+	      break;
+	    case 'a':
+	    case 'b':
+	    case 'e':
+	    case 'r':
+	    case 'u':
+	    case 'v':
+	      used_bits |= ~opc->mask & (riscv_insn_length (opc->match) == 8
+				       ? UINT64_MAX : UINT64_C (0xffffffff));
+	      break;
 	    case 't': /* Vendor-specific (T-head) operands.  */
 	      {
 		size_t n;
@@ -2097,6 +2129,9 @@ append_insn (struct riscv_cl_insn *ip, expressionS *address_expr,
      the assembler from computing static offsets across such an instruction.
      This is necessary to get correct EH info.  */
   if (reloc_type == BFD_RELOC_RISCV_HI20
+      || reloc_type == BFD_RELOC_RISCV_XZL_ABS46
+      || reloc_type == BFD_RELOC_RISCV_XZL_PCREL46
+      || reloc_type == BFD_RELOC_RISCV_XZL_J48
       || reloc_type == BFD_RELOC_RISCV_PCREL_HI20
       || reloc_type == BFD_RELOC_RISCV_TPREL_HI20
       || reloc_type == BFD_RELOC_RISCV_TPREL_ADD)
@@ -2947,6 +2982,9 @@ static symbolS *orphan_sym_lastP;
    side effect, it sets the global variable imm_reloc to the type of
    relocation to do if one of the operands is an address expression.  */
 
+#include "tc-riscv-amept.h"
+#include "tc-riscv-zl.h"
+
 static struct riscv_ip_error
 riscv_ip (char *str, struct riscv_cl_insn *ip, expressionS *imm_expr,
 	  bfd_reloc_code_real_type *imm_reloc, htab_t hash)
@@ -3042,9 +3080,7 @@ riscv_ip (char *str, struct riscv_cl_insn *ip, expressionS *imm_expr,
 	      if (insn->pinfo != INSN_MACRO)
 		{
 		  /* For .insn, insn->match and insn->mask are 0.  */
-		  if (riscv_insn_length ((insn->match == 0 && insn->mask == 0)
-					 ? ip->insn_opcode
-					 : insn->match) == 2
+		  if (insn_length (ip) == 2
 		      && !riscv_opts.rvc)
 		    break;
 
@@ -3069,6 +3105,46 @@ riscv_ip (char *str, struct riscv_cl_insn *ip, expressionS *imm_expr,
 		break;
 
 	      /* Successful assembly.  */
+	      if (insn->insn_class == INSN_CLASS_XZL)
+		zl_used = true;
+	      if (insn->insn_class == INSN_CLASS_XAMEPT)
+		{
+		  unsigned int fp = amept_fp_requirement (ip->insn_opcode);
+		  if (fp && !riscv_subset_supports (&riscv_rps_as, fp == 2 ? "d" : "f"))
+		    {
+		      error.msg = _("AME floating operands require F; FP64 requires D");
+		      break;
+		    }
+		  unsigned int needed = amept_requirements (ip->insn_opcode);
+		  if (needed & AMEPT_ANY64)
+		    {
+		      unsigned int enabled = 0;
+		      for (unsigned int i = 3; i < 6; ++i)
+			if (riscv_subset_supports (&riscv_rps_as, amept_feature_names[i]))
+			  enabled |= 1U << i;
+		      if (!enabled)
+			{
+			  error.msg = _("AME accumulator pairs require a 64-bit accumulation extension");
+			  break;
+			}
+		      needed |= enabled & -enabled;
+		    }
+		  bool missing = false;
+		  for (unsigned int i = 0; i < ARRAY_SIZE (amept_feature_names); ++i)
+		    if ((needed & (1U << i))
+			&& !riscv_subset_supports (&riscv_rps_as, amept_feature_names[i]))
+		      {
+			error.missing_ext = amept_feature_names[i];
+			missing = true;
+			break;
+		      }
+		  if (missing)
+		    break;
+		  amept_features_used |= needed;
+		  if (fp > amept_fp_used)
+		    amept_fp_used = fp;
+		  amept_used = true;
+		}
 	      error.msg = NULL;
 	      insn_with_csr = false;
 
@@ -4116,6 +4192,35 @@ riscv_ip (char *str, struct riscv_cl_insn *ip, expressionS *imm_expr,
 	    case 'X': /* Vendor-specific operands.  */
 	      switch (*++oparg)
 		{
+		case 'l':
+		  if (zl_parse_operand (*++oparg, &asarg, &ip->insn_opcode,
+				imm_expr, imm_reloc))
+		    continue;
+		  break;
+		case 'a':
+		  if (amept_parse (&asarg, &ip->insn_opcode))
+		    continue;
+		  break;
+		case 'b':
+		  if (amept_parse32 (&asarg, &ip->insn_opcode))
+		    continue;
+		  break;
+		case 'e':
+		  if (amept_parse_ew (&asarg, &ip->insn_opcode))
+		    continue;
+		  break;
+		case 'r':
+		  if (amept_parse_red (&asarg, &ip->insn_opcode))
+		    continue;
+		  break;
+		case 'u':
+		  if (amept_parse_aux32 (&asarg, &ip->insn_opcode))
+		    continue;
+		  break;
+		case 'v':
+		  if (amept_parse_copy (&asarg, &ip->insn_opcode))
+		    continue;
+		  break;
 		case 't': /* Vendor-specific (T-head) operands.  */
 		  {
 		    size_t n;
@@ -4623,8 +4728,16 @@ riscv_ip_hardcode (char *str,
 
   insn = XCNEW (struct riscv_opcode);
   insn->match = values[num - 1];
+  if ((insn->match & 31) == 31
+      && riscv_subset_supports (&riscv_rps_as, "xzl"))
+    {
+      if (!riscv_zl_insn_length (insn->match))
+	return _("reserved xzl instruction length");
+      insn->insn_class = INSN_CLASS_XZL;
+      zl_used = true;
+    }
   create_insn (ip, insn);
-  unsigned int bytes = riscv_insn_length (insn->match);
+  unsigned int bytes = insn_length (ip);
 
   if (num == 2 && values[0] != bytes)
     return _("value conflicts with instruction length");
@@ -4954,6 +5067,32 @@ md_apply_fix (fixS *fixP, valueT *valP, segT seg)
 
   switch (fixP->fx_r_type)
     {
+#define RISCV_ZL_RELOC(name, number, field, bytes, pc, shift) \
+    case BFD_RELOC_RISCV_XZL_##name:
+#include "elf/riscv-zl.def"
+#undef RISCV_ZL_RELOC
+      if (!zl_used && !riscv_subset_supports (&riscv_rps_as, "xzl"))
+	as_bad_where (fixP->fx_file, fixP->fx_line,
+		      _("xzl relocation requires xzl0p1"));
+      zl_used = true;
+      relaxable = (fixP->fx_r_type == BFD_RELOC_RISCV_XZL_ABS46
+		   || fixP->fx_r_type == BFD_RELOC_RISCV_XZL_PCREL46
+		   || fixP->fx_r_type == BFD_RELOC_RISCV_XZL_J48);
+      if (fixP->fx_subsy != NULL)
+	as_bad_where (fixP->fx_file, fixP->fx_line,
+		      _("xzl relocation does not support symbol subtraction"));
+      if (fixP->fx_addsy == NULL)
+	{
+	  reloc_howto_type *howto = bfd_reloc_type_lookup (stdoutput,
+							 fixP->fx_r_type);
+	  if (riscv_elf_zl_apply (howto->type, *valP, xlen, buf,
+				 fixP->fx_size, 0) != bfd_reloc_ok)
+	    as_bad_where (fixP->fx_file, fixP->fx_line,
+			  _("invalid constant xzl relocation"));
+	  fixP->fx_done = true;
+	}
+      break;
+
     case BFD_RELOC_RISCV_HI20:
     case BFD_RELOC_RISCV_LO12_I:
     case BFD_RELOC_RISCV_LO12_S:
@@ -5940,6 +6079,36 @@ riscv_write_out_attrs (void)
   unsigned versions[3] = {0}, number = 0;
   unsigned int i;
 
+  /* Keep experimental identity even across .option arch push/pop.  */
+  if (amept_used || zl_used)
+    {
+      riscv_subset_list_t subsets = {0};
+      unsigned int file_xlen = xlen;
+      riscv_parse_subset_t rps =
+	{&subsets, as_bad, &file_xlen, &default_isa_spec, true};
+      if (!riscv_parse_subset (&rps, file_arch_str))
+	as_fatal (_("cannot parse xamept architecture identity"));
+      riscv_arch_str (file_xlen, &subsets, true);
+      if (amept_used && !riscv_update_subset (&rps, "+xamepte0p4"))
+	as_fatal (_("cannot record xamept architecture identity"));
+      if (amept_fp_used
+	  && !riscv_update_subset (&rps, amept_fp_used == 2 ? "+d" : "+f"))
+	as_fatal (_("cannot record AME floating dependency"));
+      for (unsigned int j = 0; j < ARRAY_SIZE (amept_feature_names); ++j)
+	if (amept_features_used & (1U << j))
+	  {
+	    char extension[64];
+	    snprintf (extension, sizeof (extension), "+%s0p4", amept_feature_names[j]);
+	    if (!riscv_update_subset (&rps, extension))
+	      as_fatal (_("cannot record AME subextension identity"));
+	  }
+      if (zl_used && !riscv_update_subset (&rps, "+xzl0p1"))
+	as_fatal (_("cannot record xzl architecture identity"));
+      free ((void *) file_arch_str);
+      file_arch_str = xstrdup (riscv_arch_str (file_xlen, &subsets, true));
+      riscv_release_subset_list (&subsets);
+    }
+
   /* Re-write architecture elf attribute.  */
   if (!bfd_elf_add_proc_attr_string (stdoutput, Tag_RISCV_arch, file_arch_str))
     as_fatal (_("error adding attribute: %s"),
@@ -5994,7 +6163,7 @@ riscv_write_out_attrs (void)
 static void
 riscv_set_public_attributes (void)
 {
-  if (riscv_opts.arch_attr || explicit_attr)
+  if (riscv_opts.arch_attr || explicit_attr || amept_used || zl_used)
     riscv_write_out_attrs ();
 }
 

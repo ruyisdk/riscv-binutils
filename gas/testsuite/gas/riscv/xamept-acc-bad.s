@@ -1,0 +1,12 @@
+	madd acc8.int32,acc0.int32,acc1.int32
+	madd acc1.int64,acc2.int64,acc4.int64
+	madd acc0.int32,acc1.int32,x0
+	mmul acc0.int32,acc1.int32,m0x2.int32
+	msmul acc0.uint32,acc1.uint32,x0
+	mmul2exp acc0.fp32,acc1.fp32,-1,mod
+	madd acc0.fp32,acc1.fp32,m0x4.fp64
+	mmax acc0.fp32,acc1.fp32,x0,dyn
+	madd.row acc0.int32,acc1.int32,m1x2.int32
+	mmul2exp.col acc0.fp32,acc1.fp32,m0x2.uint32
+	mmul acc6.fp64,acc4.fp64,acc2.fp64
+	mmul2exp.col acc6.int2,acc7.int2,m31[7].int2,rdn,sat,mod
