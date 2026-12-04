@@ -41,7 +41,12 @@ if { [istarget spu*-*-*] } {
     set ldopt "--local-store 0:0"
 }
 
-if ![ld_assemble $as $srcdir/$subdir/phdrs2.s tmpdir/phdrs2.o] {
+# The test assumes that .foo contains exactly one four-byte word.
+set gasopt ""
+if { [istarget riscv*-*-*] } {
+    set gasopt "-mno-relax"
+}
+if ![ld_assemble_flags $as $gasopt $srcdir/$subdir/phdrs2.s tmpdir/phdrs2.o] {
     unsupported $testname
     return
 }

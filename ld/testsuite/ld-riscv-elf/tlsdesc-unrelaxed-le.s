@@ -13,7 +13,7 @@ sl:
 _start:
 	/* Like tlsdesc-unrelaxed.s, but rewritten to LE.  */
 	j	1f
-2:
+.tlsdesc_add:
 	addi	a0, a0, %tlsdesc_add_lo(.desc1)
 	jalr	t0, t0, %tlsdesc_call(.desc1)
 	add	a0, a0, tp
@@ -22,4 +22,4 @@ _start:
 .desc1:
 	auipc	a0, %tlsdesc_hi(sl)
 	ld	t0, %tlsdesc_load_lo(.desc1)(a0)
-	j	2b
+	j	.tlsdesc_add

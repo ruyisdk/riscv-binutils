@@ -27,7 +27,13 @@ if { [is_pecoff_format] } then {
 }
 
 run_dump_test data
-run_dump_test fill
+# This test checks the exact linker-script fill pattern.  Keep the
+# assembler from inserting RISC-V alignment nops into the input data.
+set fill_opts {}
+if { [istarget riscv*-*-*] } {
+    set fill_opts [list [list as -mno-relax]]
+}
+run_dump_test fill $fill_opts
 run_dump_test fill16
 run_dump_test fill2
 run_dump_test pr27100
