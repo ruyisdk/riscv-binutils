@@ -5407,6 +5407,7 @@ riscv_frag_align_code (int n)
   bfd_vma insn_alignment
     = (riscv_opts.rvc || (elf_flags & EF_RISCV_RVC)) ? 2 : 4;
   bfd_vma worst_case_bytes = bytes - insn_alignment;
+  unsigned int align_power = insn_alignment == 2 ? 1 : 2;
   char *nops;
   expressionS ex;
 
@@ -5425,11 +5426,13 @@ riscv_frag_align_code (int n)
   if (!riscv_opts.relax && !info->last_relax)
     return false;
 
-  /* If the last item emitted was not an ordinary insn, first align back to
-     insn granularity.  Don't do this unconditionally, to avoid altering frags
-     when that's not actually needed.  */
+  /* Data can leave even a following instruction at an odd address.  Before
+     reserving the removable nops, align to the granularity assumed by the
+     relocation.  At a mapping or RVC transition, also honor the alignment
+     required by the current instruction set.  */
   if (info->map_state != MAP_INSN || info->last_insn16)
-    frag_align_code (riscv_opts.rvc ? 1 : 2, 0);
+    align_power = riscv_opts.rvc ? 1 : 2;
+  frag_align_code (align_power, 0);
   info->last_insn16 = false;
 
   /* Maybe we should use frag_var to create a new rs_align_code fragment,
