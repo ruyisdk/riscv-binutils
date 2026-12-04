@@ -1,5 +1,7 @@
 -*- text -*-
 
+* Add the RISC-V RVA23P1S64 and RVB23P1S64 profiles in -march.
+
 * Update the RISC-V Zibi extension to ratified version 1.0.
 
 * Add support for the x86 USER_DOITM/SUP_DOITM instructions.
