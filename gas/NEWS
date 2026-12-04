@@ -1,5 +1,7 @@
 -*- text -*-
 
+* Update the RISC-V Zibi extension to ratified version 1.0.
+
 * Add support for the x86 USER_DOITM/SUP_DOITM instructions.
 
 * Add support for the x86 AVX10_VPMLDSABFLYDQ instruction.
